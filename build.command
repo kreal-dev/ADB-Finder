@@ -10,7 +10,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 SRC="$ROOT/ADBFinder/main.m"
 NAME="ADB Finder"
 BUNDLE_ID="io.github.kreal-exe.adbfinder"
-VERSION="1.0.0"
+VERSION="1.0.1"
 DEST="${INSTALL_DIR:-/Applications}"
 ZIP=0
 for arg in "$@"; do
@@ -51,7 +51,7 @@ fi
 
 "$CLANG" -fobjc-arc -Wall -Wextra -O2 -mmacosx-version-min=12.0 -arch arm64 -arch x86_64 -isysroot "$SDK" \
   -framework Cocoa -framework Quartz -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia \
-  "$SRC" -o "$APP/Contents/MacOS/ADBFinder"
+  "$SRC" "$ROOT/ADBFinder/ADBShell.m" -o "$APP/Contents/MacOS/ADBFinder"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -12,6 +12,8 @@
 #import <unistd.h>
 #import <sys/stat.h>
 
+#import "ADBShell.h"
+
 extern char **environ;
 
 static NSString * const kAppName = @"ADB Finder";
@@ -748,7 +750,8 @@ static NSImage *ADBIconForItem(RemoteItem *item) {
 @property(atomic, assign) BOOL pullCancelRequested;
 @property(atomic, assign) pid_t activePid;
 @property(atomic, assign) pid_t pullPid;
-@property(atomic, copy) NSString *activeRemote;
+// The "….adbfinder-part" file being written on the phone, nil between files.
+@property(atomic, copy) NSString *activePartial;
 
 - (void)openSelection:(id)sender;
 - (void)renameSelection:(id)sender;
@@ -1196,10 +1199,11 @@ static NSImage *ADBIconForItem(RemoteItem *item) {
     pid = self.pullPid;
     if (pid > 0) kill(pid, SIGTERM);
 
-    // Don't leave a truncated file behind.
-    NSString *remote = self.activeRemote;
-    if (remote.length && self.serial.length) {
-        [self runADBShell:[NSString stringWithFormat:@"rm -f %@", [self shellQuote:remote]]
+    // Don't leave a truncated file behind. Only the partial upload goes; a file
+    // that was being replaced stays as it was.
+    NSString *partial = self.activePartial;
+    if (partial.length && self.serial.length) {
+        [self runADBShell:ADBShellDiscardUploadCommand(partial)
                    serial:self.serial
                    output:NULL
                     error:NULL];
@@ -4131,8 +4135,7 @@ static const CGFloat kPreviewWidth = 280;
     }
 
     NSString *target = ADBJoinPath(ADBParentPath(item.path), name);
-    NSString *command = [NSString stringWithFormat:@"if [ -e %1$@ ]; then echo 'exists'; exit 1; fi; mv -- %2$@ %1$@",
-                         [self shellQuote:target], [self shellQuote:item.path]];
+    NSString *command = ADBShellRenameCommand(item.path, target);
 
     [self runInBackground:command title:nil then:^(BOOL ok, NSString *output) {
         if (!ok) {
@@ -4179,12 +4182,12 @@ static const CGFloat kPreviewWidth = 280;
 
     [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
         if (response != NSAlertFirstButtonReturn) return;
-        NSMutableString *command = [NSMutableString stringWithString:@"rm -rf --"];
+        // Never a storage root.
+        NSString *command = ADBShellRemoveCommand([selected valueForKey:@"path"], @[@"/", kStorageRoot]);
+        if (!command) return;
         NSString *leaveTo = nil;
         for (RemoteItem *item in selected) {
-            // Never a storage root.
             if ([item.path isEqualToString:@"/"] || [item.path isEqualToString:kStorageRoot]) continue;
-            [command appendFormat:@" %@", [self shellQuote:item.path]];
             if (ADBPathIsInside(self.currentPath, item.path)) leaveTo = ADBParentPath(item.path);
         }
         [self appendLog:[NSString stringWithFormat:@"DELETE %@", [[selected valueForKey:@"path"] componentsJoinedByString:@", "]]];
@@ -4272,9 +4275,7 @@ static const CGFloat kPreviewWidth = 280;
 }
 
 - (void)runCopyOf:(NSArray<NSString *> *)sources toFolder:(NSString *)folder {
-    NSMutableString *command = [NSMutableString stringWithString:@"cp -R --"];
-    for (NSString *p in sources) [command appendFormat:@" %@", [self shellQuote:p]];
-    [command appendFormat:@" %@/", [self shellQuote:folder]];
+    NSString *command = ADBShellCopyCommand(sources, folder);
 
     [self appendLog:[NSString stringWithFormat:@"COPY %@ → %@", [sources componentsJoinedByString:@", "], folder]];
     self.transferIcon.image = ADBSymbol(@"doc.on.doc", 14, NSFontWeightRegular);
@@ -5965,9 +5966,7 @@ static const CGFloat kPreviewWidth = 280;
 }
 
 - (NSString *)shellQuote:(NSString *)value {
-    NSString *v = value ?: @"";
-    v = [v stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"];
-    return [NSString stringWithFormat:@"'%@'", v];
+    return ADBShellQuote(value);
 }
 
 // Free and total bytes on the filesystem holding `path` (0 if unknown).
@@ -6433,6 +6432,11 @@ static const CGFloat kPreviewWidth = 280;
 
     unsigned long long total = item.directory ? [self remoteSizeOf:item.path serial:serial] : item.size;
     NSDate *start = [NSDate date];
+    // Pulled under a temporary name and moved into place when complete, so a
+    // stopped or failed copy never touches something already at `local`.
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *partial = ADBPartialPath(local);
+    [fm removeItemAtPath:partial error:nil];
 
     ADBFlag *running = [ADBFlag new];
     running.value = YES;
@@ -6440,7 +6444,7 @@ static const CGFloat kPreviewWidth = 280;
         while (running.value) {
             usleep(400000);
             if (!running.value) break;
-            unsigned long long done = ADBLocalSize(local);
+            unsigned long long done = ADBLocalSize(partial);
             NSTimeInterval elapsed = -start.timeIntervalSinceNow;
             double rate = elapsed > 1 ? done / elapsed : 0;
             NSMutableString *detail = [NSMutableString stringWithString:ADBFormatBytes(done)];
@@ -6462,7 +6466,7 @@ static const CGFloat kPreviewWidth = 280;
 
     NSString *error = nil;
     NSString *output = nil;
-    BOOL ok = [self runADB:@[@"-s", serial, @"pull", @"-a", item.path, local]
+    BOOL ok = [self runADB:@[@"-s", serial, @"pull", @"-a", item.path, partial]
                      quiet:NO
                    started:^(pid_t pid) {
                        self.pullPid = pid;
@@ -6474,12 +6478,21 @@ static const CGFloat kPreviewWidth = 280;
     running.value = NO;
 
     BOOL wasCancelled = self.pullCancelRequested;
-    if (!ok || wasCancelled) {
-        [[NSFileManager defaultManager] removeItemAtPath:local error:nil];
-    } else if (item.modified) {
-        [[NSFileManager defaultManager] setAttributes:@{NSFileModificationDate: item.modified}
-                                         ofItemAtPath:local error:nil];
+    if (ok && !wasCancelled) {
+        if (item.modified) {
+            [fm setAttributes:@{NSFileModificationDate: item.modified} ofItemAtPath:partial error:nil];
+        }
+        NSError *moveError = nil;
+        BOOL moved = [fm fileExistsAtPath:local]
+            ? [fm replaceItemAtURL:[NSURL fileURLWithPath:local] withItemAtURL:[NSURL fileURLWithPath:partial]
+                    backupItemName:nil options:0 resultingItemURL:NULL error:&moveError]
+            : [fm moveItemAtPath:partial toPath:local error:&moveError];
+        if (!moved) {
+            ok = NO;
+            error = moveError.localizedDescription;
+        }
     }
+    if (!ok || wasCancelled) [fm removeItemAtPath:partial error:nil];
     NSTimeInterval elapsed = -start.timeIntervalSinceNow;
     unsigned long long bytes = ok ? ADBLocalSize(local) : 0;
 
@@ -6907,6 +6920,10 @@ static const CGFloat kPreviewWidth = 280;
 
         report(name, 0);
 
+        // The file goes to a temporary name next to the target and takes the real
+        // name only once it has arrived whole. A file that is being replaced stays
+        // intact if the transfer is stopped or fails.
+        NSString *partial = ADBPartialPath(remote);
         NSString *lastError = nil;
         BOOL pushed = NO;
 
@@ -6922,7 +6939,7 @@ static const CGFloat kPreviewWidth = 280;
             if (size >= kLargeFileBytes) {
                 running = [ADBFlag new];
                 running.value = YES;
-                NSString *statCommand = [NSString stringWithFormat:@"stat -c %%s %@", [self shellQuote:remote]];
+                NSString *statCommand = [NSString stringWithFormat:@"stat -c %%s %@", [self shellQuote:partial]];
                 dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                     while (running.value) {
                         usleep(700000);
@@ -6938,9 +6955,9 @@ static const CGFloat kPreviewWidth = 280;
 
             NSString *pushOutput = nil;
             NSString *pushError = nil;
-            self.activeRemote = remote;
+            self.activePartial = partial;
 
-            pushed = [self runADB:@[@"-s", serial, @"push", local, remote]
+            pushed = [self runADB:@[@"-s", serial, @"push", local, partial]
                             quiet:NO
                           started:^(pid_t pid) {
                               self.activePid = pid;
@@ -6958,16 +6975,23 @@ static const CGFloat kPreviewWidth = 280;
             }
         }
 
-        if (self.cancelRequested) {
-            if (!pushed) {
-                // Remove the partially written file.
-                [self runADBShell:[NSString stringWithFormat:@"rm -f %@", [self shellQuote:remote]]
-                           serial:serial output:NULL error:NULL];
+        if (pushed) {
+            // Complete on the phone: give it the real name (replacing an older file in one step).
+            NSString *moveOutput = nil;
+            NSString *moveError = nil;
+            if (![self runADBShell:ADBShellCommitUploadCommand(partial, remote) serial:serial output:&moveOutput error:&moveError]) {
+                pushed = NO;
+                lastError = moveError.length ? moveError
+                          : (moveOutput.length ? moveOutput : @"Couldn't move the file into place");
             }
-            break;
         }
+        if (!pushed) {
+            // Stopped or failed: only the partial file is removed.
+            [self runADBShell:ADBShellDiscardUploadCommand(partial) serial:serial output:NULL error:NULL];
+        }
+        self.activePartial = nil;
 
-        self.activeRemote = nil;
+        if (self.cancelRequested) break;
 
         if (pushed) {
             done++;
@@ -6990,7 +7014,7 @@ static const CGFloat kPreviewWidth = 280;
         }
     }
 
-    self.activeRemote = nil;
+    self.activePartial = nil;
     NSTimeInterval elapsed = -start.timeIntervalSinceNow;
 
     [self appendLog:[NSString stringWithFormat:@"UPLOAD END %lu sent, %lu failed%@, %.1fs",

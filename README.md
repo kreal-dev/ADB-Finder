@@ -62,7 +62,7 @@ Wireless debugging works too — anything that shows up in `adb devices` does.
 
 ## Install
 
-Grab `ADB-Finder-v1.0.0.zip` from [Releases](../../releases), unzip and move **ADB Finder.app** to `/Applications`.
+Grab `ADB-Finder-v1.0.1.zip` from [Releases](../../releases), unzip and move **ADB Finder.app** to `/Applications`.
 
 The build is not notarized, so on first launch right-click the app → **Open**, or clear the quarantine flag:
 
@@ -80,7 +80,7 @@ cd ADB-Finder
 ./build.command
 ```
 
-The script compiles `ADBFinder/main.m` with `clang`, generates the `.icns` from `AppIcon.png`, signs the app ad hoc, installs **ADB Finder.app** into `/Applications` and opens it (a running copy is quit first). `./build.command --zip` also writes `dist/ADB-Finder-v1.0.0.zip` for a release; `INSTALL_DIR=~/Applications ./build.command` installs elsewhere. The icon itself is drawn by `tools/make-icon.swift`.
+The script compiles `ADBFinder/main.m` and `ADBFinder/ADBShell.m` with `clang`, generates the `.icns` from `AppIcon.png`, signs the app ad hoc, installs **ADB Finder.app** into `/Applications` and opens it (a running copy is quit first). `./build.command --zip` also writes `dist/ADB-Finder-v1.0.1.zip` for a release; `INSTALL_DIR=~/Applications ./build.command` installs elsewhere. The icon itself is drawn by `tools/make-icon.swift`. `./tests/run.command` runs the tests for the shell commands sent to the phone (no phone needed).
 
 ## Keyboard shortcuts
 
@@ -132,6 +132,13 @@ The script compiles `ADBFinder/main.m` with `clang`, generates the `.icns` from 
 | Something else | `tail -f ~/Library/Logs/ADBFinder.log` (*File → Show Log*) |
 
 ## Changelog
+
+### 1.0.1
+
+- Replacing a file on the phone no longer destroys the old one when the copy is stopped or fails. A file is now written under a temporary name next to the target (`name.adbfinder-part`) and takes the real name only once it has arrived whole; Stop, an error or quitting removes just the temporary file
+- The same when copying to the Mac: nothing already at the destination is touched until the new copy is complete
+- Copying a file over a folder with the same name now fails with a clear message instead of putting the file inside that folder
+- The shell commands sent to the phone live in `ADBFinder/ADBShell.m` and are tested against names with spaces, quotes, `$`, line breaks and leading dashes (`./tests/run.command`)
 
 ### 1.0.0 — ADB Finder
 
