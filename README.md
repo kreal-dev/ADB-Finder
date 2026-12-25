@@ -75,7 +75,7 @@ xattr -dr com.apple.quarantine "/Applications/ADB Finder.app"
 Needs only the Xcode Command Line Tools (`xcode-select --install`):
 
 ```bash
-git clone https://github.com/Kreal-exe/ADB-Finder.git
+git clone https://github.com/kreal-dev/ADB-Finder.git
 cd ADB-Finder
 ./build.command
 ```
